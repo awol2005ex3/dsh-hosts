@@ -19,15 +19,16 @@ const OUTPUT_LIMIT = 256 * 1024
 
 /** 每个 action 的简短用法提示（进工具 description，帮助模型选参）。 */
 const ACTION_HINTS: Record<string, string> = {
-  probe: '连通性诊断：health + MCP 初始化 + whoami，返回结构化报告与修复提示（排查「连不上/鉴权失败」首选）',
+  probe: '连通性诊断：health + MCP 初始化 + token_info，返回结构化报告与修复提示（排查「连不上/鉴权失败」首选）',
+  probe_all: '对所有已配置服务器并发执行 probe，返回逐台结论（一键刷新可用性）',
   health: '健康检查 GET /health（服务进程是否存活、exec 是否启用）',
-  whoami: '查看当前 token 身份、作用域（read/exec）、可访问根目录、限流与超时上限',
+  token_info: '查看当前 token 身份、作用域（read/exec）、可访问根目录、限流与超时上限',
   list_files: '列举目录，args:{path, pattern, recursive, max_entries}',
   count_file_lines: '统计文件行数/字节数/修改时间，args:{path}（读大文件前先调用）',
   read_file_lines: '按行区间读文件，args:{path, start_line, end_line, with_line_numbers}',
   exec_script: '在服务器沙箱内执行脚本，args:{script, interpreter, cwd, timeout_secs}；interpreter 白名单见服务端配置',
   server_info: '探测服务端运行环境：OS/架构、可用解释器及版本（含 Python 主版本）、解释器白名单与默认解释器，需 exec 作用域；执行 exec_script 前调用可选',
-  diagnose: '一键排查：health + whoami + 系统信息探测（uname/负载/内存/磁盘/CPU 进程）',
+  diagnose: '一键排查：health + token_info + 系统信息（平台/Python/CPU 数/负载/内存/磁盘容量；纯进程内读取，不起子进程）',
   servers: '列出已配置服务器（不含 token）',
 }
 
@@ -57,7 +58,7 @@ export function createHostMcpTool(dispatch: RpcDispatch) {
       ACTION_HINTS.probe,
       ACTION_HINTS.probe_all,
       ACTION_HINTS.diagnose,
-      'Examples: {action:"probe"} · {action:"exec_script",args:{script:"uname -a",cwd:"/tmp"}} ·',
+      'Examples: {action:"probe"} · {action:"exec_script",args:{script:"import sys; print(sys.version)",interpreter:"python",cwd:"/tmp"}} ·',
       '{action:"read_file_lines",args:{path:"/tmp/nohup.out",start_line:1,end_line:50}} ·',
       '{action:"servers"} to list configured servers.',
       'exec_script 在服务器上以该 token 的权限执行，注意服务端危险命令黑名单与超时限制。',

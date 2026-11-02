@@ -1,6 +1,6 @@
 /**
  * 真机联调：用环境变量提供的服务器信息，直接驱动编译后的宿主半代码，
- * 走通 probe / whoami / list_files / read_file_lines / exec_script / diagnose 全链路。
+ * 走通 probe / token_info / list_files / read_file_lines / exec_script / diagnose 全链路。
  *
  * 运行（token 只经环境变量传入，不写入任何文件）：
  *   HSM_HOST=bd-pr-rn1 HSM_PORT=8765 HSM_TOKEN=hsk_xxx node scripts/check-live.mjs
@@ -54,15 +54,15 @@ check('servers 返回 1 台且脱敏', servers.servers?.length === 1 && servers.
 const health = await call('health')
 check('health status=ok 且 exec_enabled', health.body?.status === 'ok' && health.body?.exec_enabled === true)
 
-// 3) probe（health + MCP initialize + whoami 全链路）
+// 3) probe（health + MCP initialize + token_info 全链路）
 const probe = await call('probe')
 check('probe 成功', probe.ok === true && /连接正常/.test(String(probe.summary)))
 console.log(`  summary: ${probe.summary}`)
 
-// 4) whoami（作用域/根目录）
-const whoami = await call('whoami')
-const identity = JSON.parse(whoami.text)
-check('whoami 含 read+exec 作用域', Array.isArray(identity.scopes) && identity.scopes.includes('read') && identity.scopes.includes('exec'))
+// 4) token_info（作用域/根目录）
+const tokenInfo = await call('token_info')
+const identity = JSON.parse(tokenInfo.text)
+check('token_info 含 read+exec 作用域', Array.isArray(identity.scopes) && identity.scopes.includes('read') && identity.scopes.includes('exec'))
 console.log(`  roots: ${JSON.stringify(identity.roots)}`)
 
 // 5) list_files（第一个根目录）
@@ -94,7 +94,7 @@ const timed = await call('exec_script', { interpreter: 'python', cwd: roots[0] ?
 const timedOutcome = JSON.parse(timed.text)
 check('exec_script 超时被 kill（timed_out=true）', timedOutcome.timed_out === true)
 
-// 9) diagnose（health + whoami + 系统探测 三步报告）
+// 9) diagnose（health + token_info + 系统信息 三步报告）
 const diagnose = await call('diagnose')
 check('diagnose 三步全过', diagnose.ok === true && diagnose.steps?.length === 3 && diagnose.steps.every((s) => s.ok === true))
 console.log(`  summary: ${diagnose.summary}`)

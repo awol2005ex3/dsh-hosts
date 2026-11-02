@@ -555,12 +555,12 @@ async function runTest(conn: any, row: ServerRow, setStatus: (t: string, e?: boo
       summary?: string
       health?: { ok?: boolean; status?: number; error?: string; body?: { status?: string; exec_enabled?: boolean } }
       mcp?: { ok?: boolean; error?: string; serverInfo?: { name?: string; version?: string } | null }
-      whoami?: { ok?: boolean; error?: string; text?: string }
+      tokenInfo?: { ok?: boolean; error?: string; text?: string }
       hints?: string[]
     }
 
     if (report?.ok === true) {
-      const identity = safeJson(report.whoami?.text)
+      const identity = safeJson(report.tokenInfo?.text)
       const roots = Array.isArray(identity?.roots) ? identity.roots.join(', ') : ''
       setStatus(`✔ ${report.summary ?? '连接正常'}${roots ? `（根目录 ${roots}）` : ''}`)
       return
@@ -573,8 +573,8 @@ async function runTest(conn: any, row: ServerRow, setStatus: (t: string, e?: boo
     if (report?.mcp && report.mcp.ok !== true && report.mcp.error) {
       parts.push(`MCP 初始化失败：${report.mcp.error}`)
     }
-    if (report?.whoami && report.whoami.ok !== true && report.whoami.error) {
-      parts.push(`whoami 失败：${report.whoami.error}`)
+    if (report?.tokenInfo && report.tokenInfo.ok !== true && report.tokenInfo.error) {
+      parts.push(`token_info 失败：${report.tokenInfo.error}`)
     }
     const hints = Array.isArray(report?.hints) && report.hints.length ? `　提示：${report.hints.join('；')}` : ''
     setStatus(`✘ ${report?.summary ?? '连接失败'}${parts.length ? `（${parts.join('；')}）` : ''}${hints}`, true)
@@ -671,7 +671,7 @@ function buildOpsPanel(conn: any): HTMLElement {
     paneWrap.append(pane)
   }
 
-  /* Tab 1：概览（probe + health + whoami） */
+  /* Tab 1：概览（probe + health + token_info） */
   addTab('概览', (pane) => {
     const probeBtn = el('button', { type: 'button', textContent: '连接诊断（probe）', style: BTN_PRIMARY_CSS }) as HTMLButtonElement
     const probeAllBtn = el('button', { type: 'button', textContent: '一键刷新全部', style: BTN_CSS }) as HTMLButtonElement

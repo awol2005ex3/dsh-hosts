@@ -7,7 +7,7 @@ DeepSeek Harness (dsh) 插件：连接装了 [host_server_mcp](https://gitee.com
 | 通道 | 能力 |
 |------|------|
 | **设置 → 插件 → 服务器** | 增删改服务器（host/port/token/mcpPath/备注）、设默认、行内「测试连接」（保存前预检，不依赖已落盘配置） |
-| **agent 工具 `host-mcp`** | `probe`（连通诊断）、`diagnose`（一键排查）、`whoami`、`list_files`、`count_file_lines`、`read_file_lines`、`exec_script`、`server_info`（服务端环境）、`health`、`servers`、`version`、`probe_uncached`（配置页预检） |
+| **agent 工具 `host-mcp`** | `probe`（连通诊断）、`diagnose`（一键排查）、`token_info`、`list_files`、`count_file_lines`、`read_file_lines`、`exec_script`、`server_info`（服务端环境）、`health`、`servers`、`version`、`probe_uncached`（配置页预检） |
 | **侧边栏「服务器」按钮** | 浮动运维面板：概览 / 文件 / 执行 三个页签 |
 
 ## 安装
@@ -64,9 +64,9 @@ host-mcp(action, args?, server?)
 
 | action | args | 用途 |
 |--------|------|------|
-| `probe` | — | **连通诊断**：health + MCP initialize + whoami，失败时给修复提示 |
-| `diagnose` | — | **一键排查**：health + whoami + 系统探测（uname/负载/内存/磁盘/CPU 进程） |
-| `whoami` | — | token 身份、作用域（read/exec）、可访问根目录、限流与超时上限 |
+| `probe` | — | **连通诊断**：health + MCP initialize + token_info，失败时给修复提示 |
+| `diagnose` | — | **一键排查**：health + token_info + 系统信息（平台/Python/CPU 数/负载/内存/磁盘容量） |
+| `token_info` | — | token 身份、作用域（read/exec）、可访问根目录、限流与超时上限 |
 | `list_files` | `{path, pattern, recursive, max_entries}` | 列目录（glob + 递归） |
 | `count_file_lines` | `{path}` | 行数/字节数/修改时间（读大文件前先调用） |
 | `read_file_lines` | `{path, start_line, end_line, with_line_numbers}` | 按行区间读文件 |

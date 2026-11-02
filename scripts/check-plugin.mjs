@@ -96,7 +96,7 @@ const fakeServer = http.createServer((req, res) => {
       const name = msg.params?.name
       const args = msg.params?.arguments ?? {}
       res.writeHead(200, { 'content-type': 'text/event-stream' })
-      if (name === 'whoami') {
+      if (name === 'token_info') {
         res.end(sse({
           jsonrpc: '2.0', id: msg.id,
           result: {
@@ -146,6 +146,9 @@ try {
   fakeServer.close()
   process.exit(1)
 }
+
+// 端点清单是路由数量的唯一真源（写死数字会让新增端点的提交把冒烟测跑红）。
+const { RPC_ENDPOINTS } = await import(new URL('../lib/rpc.js', import.meta.url).href)
 
 check('name 导出 = dsh-host-mcp', plugin.name === 'dsh-host-mcp')
 check('inject 含 connection + tools', Array.isArray(plugin.inject)
@@ -218,7 +221,9 @@ try {
   process.exit(1)
 }
 
-check('注册了 12 条 /api/host-mcp/* 路由', registeredRoutes.length === 12)
+check(`注册了 ${RPC_ENDPOINTS.length} 条 /api/host-mcp/* 路由`,
+  registeredRoutes.length === RPC_ENDPOINTS.length
+  && RPC_ENDPOINTS.every((ep) => registeredRoutes.some((r) => r.path === `/api/host-mcp/${ep}`)))
 check('路由全部在 /api/host-mcp 下', registeredRoutes.every((r) => r.path.startsWith('/api/host-mcp/')))
 check('路由全部 POST + buffered', registeredRoutes.every((r) => r.methods.length === 1 && r.methods[0] === 'POST' && r.requestBody === 'buffered'))
 check('注册了 1 个 host-mcp 工具', registeredTools.length === 1 && registeredTools[0].name === 'host-mcp')
@@ -254,7 +259,7 @@ check('health 返回 200 body', health.ok && health.value?.status === 200 && hea
 
 // probe（对假服务器）
 const probe = await callRoute('probe', { server: 'fake' })
-check('probe 成功（health + MCP + whoami）', probe.ok && probe.value?.ok === true && probe.value?.summary?.includes('连接正常'))
+check('probe 成功（health + MCP + token_info）', probe.ok && probe.value?.ok === true && probe.value?.summary?.includes('连接正常'))
 
 // probe（无 token 的服务器 → 明确报错）
 const probeNoToken = await callRoute('probe', { server: 'no-token' })
@@ -282,35 +287,35 @@ check('exec_script 注入默认超时', exec.value?.text?.includes('"timeout_sec
  */
 {
   // 第一次调用建立会话并写入缓存。
-  const before = await callRoute('whoami', { server: 'fake' })
+  const before = await callRoute('token_info', { server: 'fake' })
   check('回收回归·首次调用成功', before.ok && before.value?.isError === false)
 
   // 让服务端回收当前会话（等价于空闲超时 / 服务端重启）。
   liveSessions.clear()
 
   // 第二次调用：客户端带着已被回收的 id 去请求 → 收到 404 → 必须自愈。
-  const after = await callRoute('whoami', { server: 'fake' })
+  const after = await callRoute('token_info', { server: 'fake' })
   check('会话被服务端回收后自动重建并成功（404 自愈）',
-    after.ok && after.value?.isError === false && /whoami|token_id|scopes/.test(String(after.value?.text)))
+    after.ok && after.value?.isError === false && /token_info|token_id|scopes/.test(String(after.value?.text)))
 
   // 第三次：自愈后的新会话必须真的落进缓存（否则每次都要 404→重建，浪费一次握手）。
-  const third = await callRoute('whoami', { server: 'fake' })
+  const third = await callRoute('token_info', { server: 'fake' })
   check('自愈后的会话被缓存（后续调用不再触发 404）', third.ok && third.value?.isError === false)
 
   // 服务端持续不认任何会话、且拒绝新建（连接被中间层破坏/服务端异常）
   // → 必须给出可读错误，而不是把裸的「Not Found: Session not found」抛给 agent。
   liveSessions.clear()
   rejectInitialize = true
-  const broken = await callRoute('whoami', { server: 'fake' })
+  const broken = await callRoute('token_info', { server: 'fake' })
   check('会话始终无法建立 → 可读错误（非裸 404 文本）',
     broken.ok === false && /会话失效|无法连接|请求失败/.test(String(broken.error?.message ?? '')))
   rejectInitialize = false
-  const recovered = await callRoute('whoami', { server: 'fake' })
+  const recovered = await callRoute('token_info', { server: 'fake' })
   check('清理后可恢复', recovered.ok && recovered.value?.isError === false)
 }
 
 // 未知服务器 → 业务错误
-const missing = await callRoute('whoami', { server: 'nope' })
+const missing = await callRoute('token_info', { server: 'nope' })
 check('未知服务器 → ok:false + 可读错误', !missing.ok && /未配置/.test(missing.error?.message ?? ''))
 
 // 信封畸形：method 不匹配 → gateway/bad-request
@@ -436,7 +441,7 @@ check('工具 servers 调用成功', toolOk.ok === true && toolOk.result.include
 const toolProbe = await tool.execute({ action: 'probe', server: 'fake', args: {} }, execCtx)
 check('工具 probe 成功', toolProbe.ok === true && toolProbe.result.includes('连接正常'))
 
-const toolBad = await tool.execute({ action: 'whoami', server: 'nope', args: {} }, execCtx)
+const toolBad = await tool.execute({ action: 'token_info', server: 'nope', args: {} }, execCtx)
 check('工具未知服务器 → ok:false + 错误消息', toolBad.ok === false && /未配置/.test(toolBad.result))
 
 const toolBadAction = await tool.execute({ action: 'nope', args: {} }, execCtx).catch((err) => ({ thrown: err }))

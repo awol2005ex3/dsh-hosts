@@ -15,7 +15,7 @@
 | `src/index.ts` | 宿主半入口：`name` / `inject` / `Config` / `apply`。注册 `/api/host-mcp/*` 精确路由 + `host-mcp` 工具 |
 | `src/settings.ts` | **配置载体**：`HostMcpConfigSchema`（servers JSON + 5 个标量，全 `.volatile()`）、`readSettings()` 现读解包、`parseServers()` 容错解析、`serverUrl()` |
 | `src/mcp-client.ts` | MCP Streamable HTTP 客户端：`initSession` / `notifyInitialized` / `callTool` / `healthCheck` / `invalidateSession`。SSE 帧解析、会话缓存、404/422 会话失效自动重建（清缓存→重初始化→重试一次，重建仍失败给可读报错）、传输失败清缓存、401 可读报错 |
-| `src/rpc.ts` | `RPC_ENDPOINTS`（12 个：version/servers/probe/health/whoami/list_files/count_file_lines/read_file_lines/exec_script/server_info/diagnose/probe_uncached）、`createHandler`（端点→处理器）、`createDispatch`（工具与路由共用）、`registerRpcRoutes`（精确路由 + disposer）、`mcpToRpc`（MCP 结果→RpcResult，并把 exec_script 失败的结构化 `error_kind` 提到兄弟字段） |
+| `src/rpc.ts` | `RPC_ENDPOINTS`（13 个：version/servers/probe/probe_all/health/token_info/list_files/count_file_lines/read_file_lines/exec_script/server_info/diagnose/probe_uncached）、`createHandler`（端点→处理器）、`createDispatch`（工具与路由共用）、`registerRpcRoutes`（精确路由 + disposer）、`mcpToRpc`（MCP 结果→RpcResult，并把 exec_script 失败的结构化 `error_kind` 提到兄弟字段） |
 | `src/tool.ts` | `createHostMcpTool`：万能 `host-mcp` 工具（action + args + server）；exec_script 失败时按 `ERROR_KIND_HINTS` 把 `errorKind` 译成一行可读提示追加在输出尾部 |
 | `src/client.ts` | 浏览器半：`buildConfigPanel`（服务器编辑器）、`buildOpsPanel`（概览/文件/执行）、`configChannel`（configForms）、`apply`（槽位注册） |
 | `scripts/wrap-client.mjs` | 把 `lib/client.js` 包成模块工厂（**幂等**：先剥旧包装再包，重复运行不叠层） |
@@ -39,6 +39,8 @@
 10. **浏览器半读 `configForms` 必须走 `ctx.inject(['configForms'], cb)`**（见下面第 3 条坑）。
 11. **浏览器不能直连 host_server_mcp 做预检**。dsh 页面与目标服务器跨源，而 host_server_mcp 不返回 CORS 头，浏览器 `fetch` 一律以 `Failed to fetch` 拒绝——与服务端是否可达无关（用户手动开标签页能通，因为那不是脚本发起的跨源请求）。配置页「测试连接」走宿主半的 `probe_uncached` 端点，宿主进程发 HTTP 无同源限制。
 12. **defaultServer 写规范 id（`deriveServerId` 横线形态），且宿主半按三档容错解析**（精确 id → 冒号形态重算 → 第一台）。两侧 `deriveServerId` 是手抄镜像，改一侧同步另一侧。
+13. **`diagnose` 的系统信息只用进程内取值，不起子进程**。旧实现在 python 里 `os.popen("uname -a")` 再串 `uptime`/`df -h`/`ps --sort=-pcpu`——「解释器 → sh -c → 发现型命令」这条进程链，在主机审计（EDR/auditd）侧与命令注入利用同形，不是误报而是它在正常工作。现实现只用 `os.uname()`（Windows 回落 `sys.getwindowsversion()`）/ `os.cpu_count()` / `open("/proc/…")` / `shutil.disk_usage()` 且带 `os.statvfs` 回落，零 exec。刻意不用 `platform.platform()`：它在老 Python 上可能回落到外部 `uname` 调用，正好是要避免的形态。新增探测项时守住这条：**要起子进程的取法一律别加**。运维面板不再输出 CPU 占用前列，需要看进程用 `exec_script` 显式执行（那是一次有意的、用户可见的调用）。
+14. **`token_info` 是跨仓契约名**（原 `whoami`，2026-11 更名）。名字定在服务端 `host_server_mcp/src/mcp.rs` 的 `#[tool]` 方法名——rmcp 3.2 由方法名派生工具名，所以改服务端在先，再同步这里的 `RPC_ENDPOINTS` / `callTool` / `ACTION_HINTS` / 面板 / 冒烟脚本。两端版本错配时表现为 JSON-RPC `tool not found`（probe、diagnose、probe_uncached 三条链路统一在 token_info 这一步失败，diagnose 第三步因取不到 roots 回落 `/tmp`），看到这条即说明是版本不匹配，不是 token 权限问题。工具名不进 EDR，更名只为命名准确（它返回令牌身份，不是 OS 用户）。
 
 ## 踩过的坑（2026-10-14 ~ 10-15）
 

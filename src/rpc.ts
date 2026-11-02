@@ -41,7 +41,7 @@ export const RPC_ENDPOINTS = [
   'probe',
   'probe_all',
   'health',
-  'whoami',
+  'token_info',
   'list_files',
   'count_file_lines',
   'read_file_lines',
@@ -140,7 +140,7 @@ function mcpToRpc(result: McpCallResult): RpcResult {
   })
 }
 
-/** 对某台服务器做连通性诊断（health + initialize + whoami），返回结构化报告。 */
+/** 对某台服务器做连通性诊断（health + initialize + token_info），返回结构化报告。 */
 async function probeServer(
   server: HostServer,
   settings: HostMcpSettings,
@@ -151,7 +151,7 @@ async function probeServer(
     server: { id: server.id, host: server.host, port: server.port, mcpPath: server.mcpPath, hasToken: Boolean(server.token) },
     health: null,
     mcp: null,
-    whoami: null,
+    tokenInfo: null,
   }
 
   // 1) 健康检查（不依赖 MCP 会话）
@@ -194,21 +194,21 @@ async function probeServer(
   }
   report.mcp = { ok: true, serverInfo: init.serverInfo ?? null }
 
-  // 3) whoami（验证 read/exec 作用域）
-  const whoami = await callTool(server, 'whoami', {}, { timeoutMs, signal })
-  if (!whoami.ok) {
-    report.whoami = { ok: false, error: whoami.error }
+  // 3) token_info（验证 read/exec 作用域）
+  const tokenInfo = await callTool(server, 'token_info', {}, { timeoutMs, signal })
+  if (!tokenInfo.ok) {
+    report.tokenInfo = { ok: false, error: tokenInfo.error }
     return ok({
       ok: false,
-      summary: `whoami 调用失败：${whoami.error}`,
+      summary: `token_info 调用失败：${tokenInfo.error}`,
       ...report,
       hints: ['token 有效但可能缺少 read 作用域，请在 host_server_mcp 管理页检查'],
     })
   }
-  report.whoami = { ok: true, isError: whoami.isError === true, text: whoami.text }
+  report.tokenInfo = { ok: true, isError: tokenInfo.isError === true, text: tokenInfo.text }
   return ok({
     ok: true,
-    summary: `${server.id} 连接正常（health ✓ / MCP ✓ / whoami ✓）`,
+    summary: `${server.id} 连接正常（health ✓ / MCP ✓ / token_info ✓）`,
     ...report,
   })
 }
@@ -308,7 +308,7 @@ function createHandler(settingsRef: () => HostMcpSettings & { serverError?: stri
         return ok({ status: result.status, body: result.body })
       }
 
-      case 'whoami':
+      case 'token_info':
       case 'list_files':
       case 'count_file_lines':
       case 'read_file_lines':
@@ -345,57 +345,83 @@ function createHandler(settingsRef: () => HostMcpSettings & { serverError?: stri
           detail: health.status === 200 ? health.body : (health.error ?? `HTTP ${health.status}`),
         })
 
-        // 2) whoami
-        const whoami = await callTool(server, 'whoami', {}, { timeoutMs, signal })
+        // 2) token_info
+        const tokenInfo = await callTool(server, 'token_info', {}, { timeoutMs, signal })
         steps.push({
-          step: 'whoami',
-          ok: whoami.ok && whoami.isError !== true,
-          detail: whoami.ok ? whoami.text : whoami.error,
+          step: 'token_info',
+          ok: tokenInfo.ok && tokenInfo.isError !== true,
+          detail: tokenInfo.ok ? tokenInfo.text : tokenInfo.error,
         })
 
-        // 3) 系统信息探测（python；cwd 用 whoami 返回的第一个沙箱根，跨平台稳妥）
+        // 3) 系统信息探测（python；cwd 用 token_info 返回的第一个沙箱根，跨平台稳妥）
         let cwd = '/tmp'
-        if (whoami.ok && typeof whoami.text === 'string') {
+        if (tokenInfo.ok && typeof tokenInfo.text === 'string') {
           try {
-            const identity = JSON.parse(whoami.text) as { roots?: unknown }
+            const identity = JSON.parse(tokenInfo.text) as { roots?: unknown }
             if (Array.isArray(identity.roots) && typeof identity.roots[0] === 'string') {
               cwd = identity.roots[0]
             }
           } catch {
-            // whoami 文本非 JSON 时维持默认 cwd
+            // token_info 文本非 JSON 时维持默认 cwd
           }
         }
-        // py2/py3 兼容（服务端可能是老系统自带 python2.7），按平台分支取系统信息。
+        // py2/py3 兼容（服务端可能是老系统自带 python2.7）。
+        // 只用 syscall 与读文件取信息，一次 exec 都不起：旧实现走 os.popen，等于
+        // 「解释器 → sh -c → uname/uptime/df/ps」这条进程链，在主机审计（EDR/auditd）
+        // 侧与命令注入利用完全同形。这里刻意不用 platform.platform()——它在老
+        // Python 上可能回落到外部 uname 调用，取不到就用 os.uname/sys 属性。
         const sysScript = [
           'import os, sys',
-          'def sh(c):',
+          'def read_first(path, limit=8):',
           '    try:',
-          '        p = os.popen(c)',
-          '        out = p.read().strip()',
-          '        return out if out else "(empty)"',
+          '        f = open(path)',
+          '        try:',
+          '            return "\\n".join([ln.rstrip() for ln in f.readlines()[:limit]])',
+          '        finally:',
+          '            f.close()',
           '    except Exception as e:',
           '        return "err: %s" % e',
+          'def disk_pair(path):',
+          '    try:',
+          '        from shutil import disk_usage',
+          '        u = disk_usage(path)',
+          '        return (u[0], u[2])',
+          '    except Exception:',
+          '        try:',
+          '            st = os.statvfs(path)',
+          '            return (st.f_blocks * st.f_frsize, st.f_bavail * st.f_frsize)',
+          '        except Exception as e:',
+          '            return (None, "err: %s" % e)',
           'parts = []',
-          'win = os.name == "nt"',
           'parts.append("== platform ==")',
-          'parts.append(sys.platform)',
-          'if not win:',
-          '    parts.append(sh("uname -a"))',
-          '    parts.append("== load / uptime ==")',
-          '    parts.append(sh("cat /proc/loadavg"))',
-          '    parts.append(sh("uptime"))',
-          '    parts.append("== mem ==")',
-          '    parts.append(sh("head -8 /proc/meminfo"))',
-          '    parts.append("== disk ==")',
-          '    parts.append(sh("df -h"))',
-          '    parts.append("== top cpu procs ==")',
-          '    parts.append(sh("ps -eo pid,pcpu,pmem,comm --sort=-pcpu 2>/dev/null | head -8"))',
+          'uname = getattr(os, "uname", None)',
+          'if uname is not None:',
+          '    n = uname()',
+          '    parts.append("%s %s %s %s" % (n.sysname, n.nodename, n.release, n.machine))',
           'else:',
-          '    parts.append("== cpu / memory ==")',
-          '    parts.append(sh("wmic cpu get LoadPercentage /value"))',
-          '    parts.append(sh("wmic OS get FreePhysicalMemory,TotalVisibleMemorySize /value"))',
-          '    parts.append("== disk ==")',
-          '    parts.append(sh("wmic logicaldisk get caption,freespace,size /value"))',
+          '    winver = getattr(sys, "getwindowsversion", None)',
+          '    if winver is not None:',
+          '        w = winver()',
+          '        parts.append("Windows build %s.%s.%s" % (w.major, w.minor, w.build))',
+          '    else:',
+          '        parts.append("%s %s" % (os.name, sys.platform))',
+          'parts.append("python %s" % sys.version.split()[0])',
+          'parts.append("cpu_count=%s" % str(os.cpu_count()))',
+          'if sys.platform.startswith("linux"):',
+          '    parts.append("== os release ==")',
+          '    parts.append(read_first("/etc/os-release", 2))',
+          '    parts.append("== load / uptime ==")',
+          '    parts.append(read_first("/proc/loadavg", 1))',
+          '    parts.append(read_first("/proc/uptime", 1))',
+          '    parts.append("== mem ==")',
+          '    parts.append(read_first("/proc/meminfo", 8))',
+          'parts.append("== disk ==")',
+          'cwd = os.getcwd()',
+          'res = disk_pair(cwd)',
+          'if isinstance(res[0], int):',
+          '    parts.append("cwd=%s total=%.1fGB free=%.1fGB" % (cwd, res[0] / 1073741824.0, res[1] / 1073741824.0))',
+          'else:',
+          '    parts.append("disk err: %s" % res[1])',
           'print("\\n".join(parts))',
         ].join('\n')
         const execRes = await callTool(server, 'exec_script', {
