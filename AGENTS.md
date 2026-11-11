@@ -62,7 +62,7 @@
 
 - **新增 MCP 端点**：`RPC_ENDPOINTS` 加一项 → `createHandler` 加 case（注意 `pickServer` 的 `requireToken`）→ `ACTION_HINTS`（tool.ts）补说明。
 - **新增配置字段**：`settings.ts` 的 schema + `HostMcpConfig` 接口 + `readSettings` 解包，然后业务侧现读。
-- **改浏览器面板**：`client.ts` 的 `buildConfigPanel` / `buildOpsPanel`。槽位策略：`settings.plugins.tab`（配置）+ `sidebar.footer.action`（运维面板开关），两者都失败才落浮动启动器兜底。
+- **改浏览器面板**：`client.ts` 的 `buildConfigPanel` / `buildOpsPanel`。槽位策略：`settings.section` + `settings.section.icon`（顶层「服务器」分组，与内置插件同级，id=host-mcp）+ `sidebar.footer.action`（运维面板开关），两者都失败才落浮动启动器兜底。section 组件自绘标题；配置面板 DOM 节点持久化，nav 切换重挂不丢草稿。
 
 ## 验证
 

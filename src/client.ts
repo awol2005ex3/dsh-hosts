@@ -6,7 +6,7 @@
  * { name, inject, apply }）。因此本文件不得出现 import/export 语句。
  *
  * 功能：
- * 1. **服务器配置页**（设置 → 插件 → host-mcp，`settings.plugins.tab` 插槽）：
+ * 1. **服务器配置页**（设置侧边栏顶层「服务器」分组，`settings.section` 插槽）：
  *    结构化编辑服务器列表（host + port + token + 备注 + 默认选择），保存走官方
  *    configForms（volatile 字段落盘 + 宿主热更新）；附 JSON 高级编辑与逐台测试。
  * 2. **运维面板**（侧边栏 footer 按钮切换的浮动面板）：文件浏览 / 脚本执行 /
@@ -353,6 +353,39 @@ function buildConfigPanel(channel: ConfigChannel, conn: any): HTMLElement {
     }),
   )
 
+  /* 列表顶栏：全部测试 + 汇总，结果不用滚到底部看 */
+  const countLabel = el('span', { style: 'font-size:12px;color:var(--fg-muted,#57606a);' })
+  const testAllSummary = el('span', { style: 'font-size:12px;' })
+  const testAllBtn = el('button', { type: 'button', textContent: '全部测试', style: BTN_CSS + 'padding:3px 10px;font-size:12px;' }) as HTMLButtonElement
+  root.append(el('div', { style: 'display:flex;align-items:center;gap:8px;' }, [
+    countLabel, el('span', { style: 'flex:1;' }), testAllSummary, testAllBtn,
+  ]))
+  testAllBtn.addEventListener('click', () => {
+    const targets = [...rows]
+    if (targets.length === 0) return
+    testAllBtn.disabled = true
+    let done = 0
+    testAllBtn.textContent = `测试中… 0/${targets.length}`
+    const tasks = targets.map((r) =>
+      (rowTesters.get(r)?.() ?? Promise.resolve(false)).then((ok) => {
+        done += 1
+        testAllBtn.textContent = `测试中… ${done}/${targets.length}`
+        return ok
+      }),
+    )
+    void Promise.all(tasks)
+      .then((results) => {
+        const okCount = results.filter(Boolean).length
+        const allOk = okCount === results.length
+        testAllSummary.textContent = allOk ? `✔ 全部可用（${okCount}/${results.length}）` : `✘ ${okCount}/${results.length} 可用`
+        testAllSummary.setAttribute('style', `font-size:12px;${allOk ? STATUS_OK : STATUS_ERR}`)
+      })
+      .finally(() => {
+        testAllBtn.disabled = false
+        testAllBtn.textContent = '全部测试'
+      })
+  })
+
   /* 服务器行容器 */
   const list = el('div', { style: 'display:flex;flex-direction:column;gap:10px;' })
   root.append(list)
@@ -420,19 +453,22 @@ function buildConfigPanel(channel: ConfigChannel, conn: any): HTMLElement {
         row.mcpPath = pathInput.value
         row.note = noteInput.value
         testResult.style.display = 'none'
+        testAllSummary.textContent = ''
       })
     }
 
-    testBtn.addEventListener('click', () => {
+    const runRowTest = (): Promise<boolean> => {
       testBtn.disabled = true
       testBtn.style.opacity = '.6'
       testBtn.textContent = '测试中…'
-      void runTest(conn, row, setTestStatus).finally(() => {
+      return runTest(conn, row, setTestStatus).finally(() => {
         testBtn.disabled = false
         testBtn.style.opacity = ''
         testBtn.textContent = '测试连接'
       })
-    })
+    }
+    rowTesters.set(row, runRowTest)
+    testBtn.addEventListener('click', () => { void runRowTest() })
     rmBtn.addEventListener('click', () => {
       const i = rows.indexOf(row)
       if (i >= 0) rows.splice(i, 1)
@@ -447,9 +483,14 @@ function buildConfigPanel(channel: ConfigChannel, conn: any): HTMLElement {
   }
 
   const rows: ServerRow[] = []
+  const rowTesters = new Map<ServerRow, () => Promise<boolean>>()
 
   function render(): void {
     list.textContent = ''
+    rowTesters.clear()
+    testAllSummary.textContent = ''
+    countLabel.textContent = `共 ${rows.length} 台服务器`
+    testAllBtn.disabled = rows.length === 0
     rows.forEach((row, i) => list.append(buildRow(row, i, rows.length)))
   }
 
@@ -561,10 +602,10 @@ async function runTest(
   conn: any,
   row: ServerRow,
   setStatus: (t: string, state: 'pending' | 'ok' | 'err') => void,
-): Promise<void> {
+): Promise<boolean> {
   if (!row.host.trim()) {
     setStatus('未填主机名', 'err')
-    return
+    return false
   }
   setStatus(`测试 ${row.host.trim()}:${row.port || 8765} …`, 'pending')
   try {
@@ -586,7 +627,7 @@ async function runTest(
       const identity = safeJson(report.tokenInfo?.text)
       const roots = Array.isArray(identity?.roots) ? identity.roots.join(', ') : ''
       setStatus(`✔ ${report.summary ?? '连接正常'}${roots ? `（根目录 ${roots}）` : ''}`, 'ok')
-      return
+      return true
     }
     // 失败：把阶段原因与修复提示拼成一行，便于直接照着改。
     const parts: string[] = []
@@ -601,8 +642,10 @@ async function runTest(
     }
     const hints = Array.isArray(report?.hints) && report.hints.length ? `　提示：${report.hints.join('；')}` : ''
     setStatus(`✘ ${report?.summary ?? '连接失败'}${parts.length ? `（${parts.join('；')}）` : ''}${hints}`, 'err')
+    return false
   } catch (err) {
     setStatus(`✘ 测试失败：${err instanceof Error ? err.message : String(err)}`, 'err')
+    return false
   }
 }
 
@@ -977,37 +1020,29 @@ function buildOpsPanel(conn: any): HTMLElement {
 }
 
 /* ── 挂载策略 ────────────────────────────────────────────────────────────
-   1. 设置页插槽（`settings.plugins.tab`，id=host-mcp）：服务器配置页。
+   1. 设置顶层分组（`settings.section`，id=host-mcp）：服务器配置页，与
+      「内置插件」同级、不嵌套在其内；`settings.section.icon` 提供导航图标。
    2. 侧边栏 footer 按钮（`sidebar.footer.action`，根作用域 list 插槽，纯按钮）：
       切换运维浮动面板。
    3. 两个插槽都失败时：左下浮动启动器兜底。
    ────────────────────────────────────────────────────────────────────── */
 
-const SETTINGS_TAB_SLOT = 'settings.plugins.tab'
+const SETTINGS_SECTION_SLOT = 'settings.section'
+const SETTINGS_SECTION_ICON_SLOT = 'settings.section.icon'
 const SIDEBAR_SLOT = 'sidebar.footer.action'
 
-function createSlotComponent(React: any, node: () => HTMLElement, attrs: Record<string, unknown> = {}): any {
-  return function HostMcpSlot() {
-    const ref = React.useRef(null)
-    React.useEffect(function () {
-      const host = ref.current as HTMLElement | null
-      if (!host || host.childElementCount > 0) return
-      host.append(node())
-    }, [])
-    return React.createElement('div', Object.assign({ ref, 'data-dsh-host-mcp-slot': 'true' }, attrs))
-  }
+function createServerIcon(React: any, props: Record<string, unknown> = {}): any {
+  return React.createElement(
+    'svg',
+    Object.assign({ width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, 'aria-hidden': true }, props),
+    React.createElement('rect', { x: 3, y: 4, width: 18, height: 7, rx: 1.5 }),
+    React.createElement('rect', { x: 3, y: 13, width: 18, height: 7, rx: 1.5 }),
+    React.createElement('path', { d: 'M7 7.5h.01M7 16.5h.01' }),
+  )
 }
 
 function createSidebarButton(React: any, panel: HTMLElement): any {
-  const Icon = function Icon(props: Record<string, unknown>) {
-    return React.createElement(
-      'svg',
-      Object.assign({ width: 16, height: 16, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, 'aria-hidden': true }, props),
-      React.createElement('rect', { x: 3, y: 4, width: 18, height: 7, rx: 1.5 }),
-      React.createElement('rect', { x: 3, y: 13, width: 18, height: 7, rx: 1.5 }),
-      React.createElement('path', { d: 'M7 7.5h.01M7 16.5h.01' }),
-    )
-  }
+  const Icon = (props: Record<string, unknown>): any => createServerIcon(React, props)
   return function HostMcpSidebarButton({ wide }: { wide?: boolean }): any {
     const [open, setOpen] = React.useState(panel.style.display !== 'none')
     React.useEffect(function () {
@@ -1091,7 +1126,7 @@ function apply(ctx: any): void {
     doc.body.append(launcher)
   }
 
-  /* 设置 → 插件：host-mcp 配置页。
+  /* 设置侧边栏顶层「服务器」分组（与内置插件同级）。
      必须等 configForms 就绪——ctx.get 跨 fiber 读不到它（兄弟 isolate scope），
      ctx.inject 创建子 fiber 等依赖，回调里才拿得到。 */
   if (!slots || typeof slots.inject !== 'function' || !hasReact) return
@@ -1099,16 +1134,35 @@ function apply(ctx: any): void {
     ctx.inject(['configForms'], (formsCtx: any) => {
       const channel = configChannel(formsCtx)
       let configPanel: HTMLElement | undefined
-      return slots.inject(SETTINGS_TAB_SLOT, () => {
-        // configPanel 只建一次（重复 append 会把 DOM 搬走）；面板内部 load()
-        // 自带「镜像未就绪重试」，命名空间真缺席时就地显示可读错误。
+      const getPanel = (): HTMLElement => {
+        // 只建一次：section 切换会卸载/重挂组件，持久 DOM 节点保住编辑草稿；
+        // 面板内部 load() 自带「镜像未就绪重试」，命名空间缺席时就地报错。
         if (!configPanel) configPanel = buildConfigPanel(channel, conn)
-        const Comp = createSlotComponent(React, () => configPanel as HTMLElement)
-        return slots.register({ name: SETTINGS_TAB_SLOT, id: SETTINGS_NS, order: 30, label: '服务器' }, Comp)
+        return configPanel
+      }
+      return slots.inject(SETTINGS_SECTION_SLOT, () => {
+        const Section = function HostMcpSection(): any {
+          const ref = React.useRef(null)
+          React.useEffect(function () {
+            const host = ref.current as HTMLElement | null
+            if (!host || host.childElementCount > 0) return
+            host.append(getPanel())
+          }, [])
+          return React.createElement(
+            'div',
+            { 'data-dsh-host-mcp-section': 'true' },
+            React.createElement('h2', { style: { margin: '0 0 8px', fontSize: '16px', fontWeight: 600 } }, '服务器'),
+            React.createElement('div', { ref }),
+          )
+        }
+        const Icon = (props: { size?: number }): any => createServerIcon(React, { width: props.size ?? 16, height: props.size ?? 16 })
+        const offSection = slots.register({ name: SETTINGS_SECTION_SLOT, id: SETTINGS_NS, order: 16, label: '服务器' }, Section)
+        const offIcon = slots.register({ name: SETTINGS_SECTION_ICON_SLOT, id: SETTINGS_NS }, Icon)
+        return () => { offSection(); offIcon() }
       })
     })
   } catch (err) {
-    console.warn('[dsh-host-mcp] settings tab registration failed:', err)
+    console.warn('[dsh-host-mcp] settings section registration failed:', err)
   }
 }
 

@@ -500,7 +500,11 @@ check('非 JSON body → HTTP 400', notJson.status === 400)
 
   const refs = []
   const React = {
-    createElement: (type, props, ...children) => ({ type, props, children }),
+    // 真 React 对字符串 style 抛 invariant #62，替身同款校验防回归。
+    createElement: (type, props, ...children) => {
+      if (props && typeof props.style === 'string') throw new Error('React style prop must be an object (invariant #62)')
+      return { type, props, children }
+    },
     useRef: () => { const r = { current: makeNode('div') }; refs.push(r); return r },
     useEffect: (fn) => { fn() },
     useState: (v) => [v, () => {}],
@@ -555,10 +559,12 @@ check('非 JSON body → HTTP 400', notJson.status === 400)
     inject: (deps, cb) => cb({ get: (n) => (n === 'configForms' ? forms : undefined) }),
     logger: () => ({ info() {}, warn() {}, error() {} }),
   })
-  check('配置页插槽工厂已注册', typeof slotFactories['settings.plugins.tab'] === 'function')
-  slotFactories['settings.plugins.tab']()
-  const slot = registeredSlots.find((s) => s.spec.name === 'settings.plugins.tab')
-  slot.comp() // 触发 createSlotComponent 的 effect，把面板挂到 ref 宿主
+  check('配置页插槽工厂已注册', typeof slotFactories['settings.section'] === 'function')
+  slotFactories['settings.section']()
+  const slot = registeredSlots.find((s) => s.spec.name === 'settings.section')
+  check('顶层 section 注册（id=host-mcp，不嵌套内置插件）', slot?.spec.id === 'host-mcp' && typeof slot?.spec.order === 'number')
+  check('导航图标按 section id 注册', registeredSlots.some((s) => s.spec.name === 'settings.section.icon' && s.spec.id === 'host-mcp'))
+  slot.comp() // 触发 Section 的 effect，把面板挂到 ref 宿主
   const panelRoot = refs.at(-1).current.children[0]
   check('配置面板已构建', panelRoot?.['data-dsh-host-mcp-config'] === 'true')
   await new Promise((r) => setTimeout(r, 20)) // 等 load() 渲染行
