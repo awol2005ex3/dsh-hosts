@@ -326,6 +326,9 @@ const PRE_CSS =
   'border-radius:6px;background:var(--bg,#f6f8fa);margin:0;'
 const STATUS_OK = 'color:#1a7f37;'
 const STATUS_ERR = 'color:#cf222e;'
+const TEST_RESULT_CSS =
+  'font-size:12px;line-height:1.5;padding:5px 8px;border-radius:6px;border:1px solid rgba(127,127,127,.4);' +
+  'background:rgba(127,127,127,.08);white-space:pre-wrap;word-break:break-word;'
 
 /* ── 配置面板（设置页：服务器列表编辑器） ─────────────────────────────── */
 
@@ -377,6 +380,14 @@ function buildConfigPanel(channel: ConfigChannel, conn: any): HTMLElement {
     const rmBtn = el('button', { type: 'button', textContent: '删除', style: BTN_CSS + 'padding:3px 10px;font-size:12px;color:#cf222e;' }) as HTMLButtonElement
     head.append(radio, label, spacer, testBtn, rmBtn)
 
+    // 结果就地显示在按钮行下方，避免滚到面板底部才能看到。
+    const testResult = el('div', { style: `display:none;${TEST_RESULT_CSS}` })
+    const setTestStatus = (text: string, state: 'pending' | 'ok' | 'err'): void => {
+      const tone = state === 'ok' ? '46,160,67' : state === 'err' ? '248,81,73' : '127,127,127'
+      testResult.textContent = text
+      testResult.setAttribute('style', `${TEST_RESULT_CSS}border-color:rgba(${tone},.5);background:rgba(${tone},.12);`)
+    }
+
     const grid = el('div', { style: 'display:grid;grid-template-columns:2fr 80px 3fr;gap:6px;align-items:end;' })
     const hostInput = el('input', { type: 'text', style: INPUT_CSS, placeholder: '主机名或 IP', spellcheck: 'false', value: row.host }) as HTMLInputElement
     const portInput = el('input', { type: 'number', style: INPUT_CSS, placeholder: '8765', value: String(row.port) }) as HTMLInputElement
@@ -408,11 +419,19 @@ function buildConfigPanel(channel: ConfigChannel, conn: any): HTMLElement {
         row.token = tokenInput.value
         row.mcpPath = pathInput.value
         row.note = noteInput.value
+        testResult.style.display = 'none'
       })
     }
 
     testBtn.addEventListener('click', () => {
-      void runTest(conn, row, setStatus)
+      testBtn.disabled = true
+      testBtn.style.opacity = '.6'
+      testBtn.textContent = '测试中…'
+      void runTest(conn, row, setTestStatus).finally(() => {
+        testBtn.disabled = false
+        testBtn.style.opacity = ''
+        testBtn.textContent = '测试连接'
+      })
     })
     rmBtn.addEventListener('click', () => {
       const i = rows.indexOf(row)
@@ -423,7 +442,7 @@ function buildConfigPanel(channel: ConfigChannel, conn: any): HTMLElement {
     })
     void total
 
-    box.append(head, grid, grid2)
+    box.append(head, testResult, grid, grid2)
     return box
   }
 
@@ -538,12 +557,16 @@ function buildConfigPanel(channel: ConfigChannel, conn: any): HTMLElement {
  * 脚本发起的跨源请求）。宿主进程发 HTTP 无同源限制，故预检走
  * `probe_uncached` 端点。
  */
-async function runTest(conn: any, row: ServerRow, setStatus: (t: string, e?: boolean) => void): Promise<void> {
+async function runTest(
+  conn: any,
+  row: ServerRow,
+  setStatus: (t: string, state: 'pending' | 'ok' | 'err') => void,
+): Promise<void> {
   if (!row.host.trim()) {
-    setStatus('未填主机名', true)
+    setStatus('未填主机名', 'err')
     return
   }
-  setStatus(`测试 ${row.host.trim()}:${row.port || 8765} …`)
+  setStatus(`测试 ${row.host.trim()}:${row.port || 8765} …`, 'pending')
   try {
     const report = (await callRpc(conn, 'probe_uncached', {
       host: row.host.trim(),
@@ -562,7 +585,7 @@ async function runTest(conn: any, row: ServerRow, setStatus: (t: string, e?: boo
     if (report?.ok === true) {
       const identity = safeJson(report.tokenInfo?.text)
       const roots = Array.isArray(identity?.roots) ? identity.roots.join(', ') : ''
-      setStatus(`✔ ${report.summary ?? '连接正常'}${roots ? `（根目录 ${roots}）` : ''}`)
+      setStatus(`✔ ${report.summary ?? '连接正常'}${roots ? `（根目录 ${roots}）` : ''}`, 'ok')
       return
     }
     // 失败：把阶段原因与修复提示拼成一行，便于直接照着改。
@@ -577,9 +600,9 @@ async function runTest(conn: any, row: ServerRow, setStatus: (t: string, e?: boo
       parts.push(`token_info 失败：${report.tokenInfo.error}`)
     }
     const hints = Array.isArray(report?.hints) && report.hints.length ? `　提示：${report.hints.join('；')}` : ''
-    setStatus(`✘ ${report?.summary ?? '连接失败'}${parts.length ? `（${parts.join('；')}）` : ''}${hints}`, true)
+    setStatus(`✘ ${report?.summary ?? '连接失败'}${parts.length ? `（${parts.join('；')}）` : ''}${hints}`, 'err')
   } catch (err) {
-    setStatus(`✘ 测试失败：${err instanceof Error ? err.message : String(err)}`, true)
+    setStatus(`✘ 测试失败：${err instanceof Error ? err.message : String(err)}`, 'err')
   }
 }
 

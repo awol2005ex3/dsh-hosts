@@ -432,6 +432,169 @@ check('非 JSON body → HTTP 400', notJson.status === 400)
   }
 }
 
+/* ── 配置页回归：测试连接结果必须就地显示在卡片内 ────────────────────────
+   旧实现把结果写进面板底部全局 status，点卡片上的按钮后要滚到最底才能看到。
+   这里用可触发监听器的 DOM 替身真点一次「测试连接」，断言：结果节点与按钮同卡、
+   全局 status 不沾测试结果、测试中按钮禁用、编辑输入后过期结果隐藏。 */
+{
+  const wrapped = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+  const start = wrapped.indexOf('factory: (require) => {')
+  const bodyStart = start + 'factory: (require) => {'.length
+  const bodyEnd = wrapped.lastIndexOf('return module.exports; } });')
+
+  const makeNode = (tag) => {
+    const node = {
+      tag,
+      style: {},
+      attrs: {},
+      children: [],
+      listeners: {},
+      parent: null,
+      value: '',
+      checked: false,
+      disabled: false,
+      childElementCount: 0,
+      setAttribute(k, v) {
+        this.attrs[k] = String(v)
+        if (k === 'style') {
+          this.style = {}
+          for (const part of String(v).split(';')) {
+            const i = part.indexOf(':')
+            if (i > 0) this.style[part.slice(0, i).trim()] = part.slice(i + 1).trim()
+          }
+        }
+      },
+      getAttribute(k) { return this.attrs[k] ?? null },
+      append(...nodes) {
+        for (const n of nodes) if (n && typeof n === 'object' && n.tag) n.parent = this
+        this.children.push(...nodes)
+        this.childElementCount = this.children.length
+      },
+      appendChild(n) { this.append(n); return n },
+      addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn) },
+      removeEventListener() {},
+      dispatch(type) { for (const fn of this.listeners[type] ?? []) fn() },
+      click() { this.dispatch('click') },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    }
+    let text = ''
+    Object.defineProperty(node, 'textContent', {
+      get: () => text,
+      set(v) {
+        text = String(v)
+        if (text === '') { node.children.length = 0; node.childElementCount = 0 }
+      },
+    })
+    return node
+  }
+  const walk = (node, fn) => {
+    fn(node)
+    for (const c of node.children) if (c && typeof c === 'object' && c.tag) walk(c, fn)
+  }
+  const find = (root, pred) => {
+    let hit = null
+    walk(root, (n) => { if (!hit && pred(n)) hit = n })
+    return hit
+  }
+
+  const refs = []
+  const React = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useRef: () => { const r = { current: makeNode('div') }; refs.push(r); return r },
+    useEffect: (fn) => { fn() },
+    useState: (v) => [v, () => {}],
+  }
+  const slotFactories = {}
+  const registeredSlots = []
+  const slots = {
+    inject: (name, factory) => { slotFactories[name] = factory; return () => {} },
+    register: (spec, comp) => { registeredSlots.push({ spec, comp }); return () => {} },
+    specDynamic: () => false,
+  }
+  const snapshot = {
+    status: 'ready',
+    revision: 1,
+    value: {
+      servers: JSON.stringify([{ host: '10.0.0.1', port: 8765, token: 'hsk_x', mcpPath: '/mcp', note: '' }]),
+      defaultServer: '',
+    },
+  }
+  const forms = {
+    get: () => ({ getSnapshot: () => snapshot, subscribe: () => () => {}, mutate: async () => {} }),
+  }
+  let probeResponse = {
+    ok: true,
+    value: { ok: true, summary: '连接正常', tokenInfo: { ok: true, text: JSON.stringify({ roots: ['/data'] }) } },
+  }
+  const conn = {
+    rpc: {
+      call: async (channel, method) => {
+        if (method === 'host-mcp/probe_uncached') return probeResponse
+        return { ok: true, value: { servers: [], defaultServer: '' } }
+      },
+    },
+  }
+  const sandbox = {
+    exports: {},
+    require: (id) => { if (id === 'react') return React; throw new Error(`unexpected require ${id}`) },
+    console,
+    window: {},
+    document: {
+      createElement: (t) => makeNode(t),
+      createTextNode: (t) => ({ textContent: t }),
+      body: makeNode('body'),
+    },
+    setTimeout,
+    clearTimeout,
+  }
+  vm.runInNewContext(wrapped.slice(bodyStart, bodyEnd), sandbox, { filename: 'client-factory-ui.js' })
+  sandbox.module.exports.apply({
+    get: (name) => (name === 'connection' ? conn : name === 'slots' ? slots : undefined),
+    effect: (fn) => fn(),
+    inject: (deps, cb) => cb({ get: (n) => (n === 'configForms' ? forms : undefined) }),
+    logger: () => ({ info() {}, warn() {}, error() {} }),
+  })
+  check('配置页插槽工厂已注册', typeof slotFactories['settings.plugins.tab'] === 'function')
+  slotFactories['settings.plugins.tab']()
+  const slot = registeredSlots.find((s) => s.spec.name === 'settings.plugins.tab')
+  slot.comp() // 触发 createSlotComponent 的 effect，把面板挂到 ref 宿主
+  const panelRoot = refs.at(-1).current.children[0]
+  check('配置面板已构建', panelRoot?.['data-dsh-host-mcp-config'] === 'true')
+  await new Promise((r) => setTimeout(r, 20)) // 等 load() 渲染行
+
+  const testBtn = find(panelRoot, (n) => n.tag === 'button' && n.textContent === '测试连接')
+  check('渲染出服务器卡片与测试按钮', Boolean(testBtn))
+  const card = testBtn.parent.parent // head → box
+  const globalStatus = panelRoot.children[panelRoot.children.length - 1]
+
+  testBtn.click()
+  check('测试中按钮禁用并改文案', testBtn.disabled === true && testBtn.textContent === '测试中…')
+  check('pending 结果已在卡片内', Boolean(find(card, (n) => n.textContent.startsWith('测试 '))))
+  await new Promise((r) => setTimeout(r, 20))
+
+  const okNode = find(card, (n) => n.tag === 'div' && n.textContent.includes('连接正常'))
+  check('成功结果与按钮同卡（含根目录信息）', Boolean(okNode) && okNode.textContent.includes('/data'))
+  check('成功结果着绿色调', Boolean(okNode) && String(okNode.attrs.style).includes('46,160,67'))
+  check('全局 status 不沾测试结果', !globalStatus.textContent.includes('连接正常'))
+  check('测试结束按钮恢复', testBtn.disabled === false && testBtn.textContent === '测试连接')
+
+  probeResponse = {
+    ok: true,
+    value: { ok: false, summary: '连接失败', health: { ok: false, status: 502 }, hints: ['检查端口'] },
+  }
+  testBtn.click()
+  await new Promise((r) => setTimeout(r, 20))
+  const errNode = find(card, (n) => n.tag === 'div' && n.textContent.startsWith('✘'))
+  check('失败结果同卡且含阶段原因与提示', Boolean(errNode) && errNode.textContent.includes('健康检查失败') && errNode.textContent.includes('检查端口'))
+  check('失败结果着红色调', Boolean(errNode) && String(errNode.attrs.style).includes('248,81,73'))
+
+  const hostInput = find(card, (n) => n.tag === 'input' && n.placeholder === '主机名或 IP')
+  hostInput.value = '10.0.0.2'
+  hostInput.dispatch('input')
+  check('编辑输入后过期结果隐藏', errNode.style.display === 'none')
+}
+
 /* ── 工具 execute 烟测（直接调注册好的工具定义） ── */
 const tool = registeredTools[0]
 const execCtx = { signal: undefined }
