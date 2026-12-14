@@ -84,7 +84,7 @@ const DEFAULTS = {
  * token 的保护由两点承担：只落本机 profile 文件 + 工具/RPC 回包一律脱敏
  * （servers 端点只回 hasToken）。
  */
-export const HostMcpConfigSchema = z.object({
+export const HostMcpConfigSchema : z<any> = z.object({
   servers: z.string().default(DEFAULTS.servers).volatile().description(
     'host_server_mcp 服务器列表（JSON 数组）：[{"id":"bd-pr-rn1","host":"bd-pr-rn1","port":8765,"token":"hsk_xxx","mcpPath":"/mcp","note":"备注"}]。' +
     'token 是访问该服务器 MCP 端点的口令；id 留空时由 host:port 推导（冒号折叠为横线）。' +
